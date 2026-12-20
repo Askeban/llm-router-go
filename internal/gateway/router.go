@@ -8,13 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
 	"cel.dev/cel-go/cel"
-
-	"github.com/Askeban/llm-router-go/internal/classification"
 )
 
 // ChatMessage represents a single OpenAI-compatible message.
@@ -63,10 +60,11 @@ type ChatRequest struct {
 type RouteReq struct {
 	Chat           ChatRequest
 	Principal      *Principal
-	EstInputTokens int
-	ToolCount      int
-	TurnCount      int
-	HasToolHistory bool
+	EstInputTokens  int
+	ToolCount       int
+	ToolSchemaBytes int
+	TurnCount       int
+	HasToolHistory  bool
 	LastUserPrompt string
 	Priority       string // "cost" | "quality" | "balanced"
 	ModelHint      string
@@ -123,7 +121,9 @@ func BuildRouteReq(chat ChatRequest, p *Principal, defaultPriority string) Route
 		}
 		lastUser = combined
 	}
+	toolSchemaBytes := 0
 	for _, t := range chat.Tools {
+		toolSchemaBytes += len(t)
 		totalChars += len(t)
 	}
 	estToks := totalChars / 4
@@ -149,22 +149,22 @@ func BuildRouteReq(chat ChatRequest, p *Principal, defaultPriority string) Route
 	}
 
 	return RouteReq{
-		Chat:           chat,
-		Principal:      p,
-		EstInputTokens: estToks,
-		ToolCount:      len(chat.Tools),
-		TurnCount:      len(chat.Messages),
-		HasToolHistory: hasToolHistory,
-		LastUserPrompt: lastUser,
-		Priority:       priority,
-		ModelHint:      hint,
+		Chat:            chat,
+		Principal:       p,
+		EstInputTokens:  estToks,
+		ToolCount:       len(chat.Tools),
+		ToolSchemaBytes: toolSchemaBytes,
+		TurnCount:       len(chat.Messages),
+		HasToolHistory:  hasToolHistory,
+		LastUserPrompt:  lastUser,
+		Priority:        priority,
+		ModelHint:       hint,
 	}
 }
 
-// ProtocolHeuristicStrategy wraps the repo's existing TaskClassifier and augments it
-// with non-spoofable wire signals (tools, turn depth, JSON schema, token estimate).
+// ProtocolHeuristicStrategy uses a zero-regex single-pass scorer augmented with
+// non-spoofable wire signals (tools, schema depth, turn depth, JSON schema, token estimate).
 type ProtocolHeuristicStrategy struct {
-	classifier    *classification.TaskClassifier
 	minConfidence float64
 }
 
@@ -173,7 +173,6 @@ func NewProtocolHeuristicStrategy(minConfidence float64) *ProtocolHeuristicStrat
 		minConfidence = DefaultMinConfidence
 	}
 	return &ProtocolHeuristicStrategy{
-		classifier:    classification.NewTaskClassifier(),
 		minConfidence: minConfidence,
 	}
 }
@@ -209,55 +208,35 @@ func (s *ProtocolHeuristicStrategy) Route(_ context.Context, req RouteReq, pool 
 		}
 	}
 
-	score := 0.0
-	conf := 0.75
-	reasons := make([]string, 0, 4)
-
-	// 1. Existing TaskClassifier signal
-	cls := s.classifier.ClassifyPrompt(req.LastUserPrompt)
-	switch strings.ToLower(cls.Complexity) {
-	case "expert":
-		score += 3.0
-		reasons = append(reasons, "cls:expert")
-	case "hard", "complex":
-		score += 2.2
-		reasons = append(reasons, "cls:hard")
-	case "medium":
-		score += 1.0
-		reasons = append(reasons, "cls:medium")
-	default:
-		reasons = append(reasons, "cls:simple")
-	}
-	if cls.Category == "coding" || cls.Category == "math" || cls.Category == "reasoning" {
-		score += 1.0
-		reasons = append(reasons, "cat:"+cls.Category)
-	}
-	if cls.Confidence > 0 {
-		conf = cls.Confidence
-	}
+	// 1. Zero-regex single-pass lexical & structural scorer (no <50-word simple penalty).
+	score, conf, reasonTag := ScorePrompt(req.LastUserPrompt)
 
 	// 2. Non-spoofable protocol/wire signals
 	if req.ToolCount >= 3 {
 		score += 1.2
-		reasons = append(reasons, fmt.Sprintf("tools:%d", req.ToolCount))
+		if reasonTag == "simple" {
+			reasonTag = "tools"
+		}
 	} else if req.ToolCount > 0 {
 		score += 0.4
 	}
+	if req.ToolSchemaBytes >= 1024 {
+		score += 0.5
+	}
 	if req.HasToolHistory {
 		score += 0.6
-		reasons = append(reasons, "tool_history")
+		if reasonTag == "simple" {
+			reasonTag = "tool_history"
+		}
 	}
 	if req.TurnCount >= 8 {
 		score += 0.7
-		reasons = append(reasons, fmt.Sprintf("turns:%d", req.TurnCount))
 	}
 	if req.EstInputTokens >= 4000 {
 		score += 0.8
-		reasons = append(reasons, "long_ctx")
 	}
 	if len(req.Chat.ResponseFormat) > 0 {
 		score += 0.4
-		reasons = append(reasons, "structured_out")
 	}
 
 	// 3. Priority adjustment
@@ -268,8 +247,7 @@ func (s *ProtocolHeuristicStrategy) Route(_ context.Context, req RouteReq, pool 
 		score += 1.0
 	}
 
-	// Fail-upward when classifier confidence is below threshold on non-trivial requests
-	// (short clean prose with no tools/history safely stays eligible for cheap tier).
+	// Fail-upward when scorer confidence is below threshold on non-trivial requests.
 	isNonTrivial := req.ToolCount > 0 || req.HasToolHistory || req.EstInputTokens >= 500 || req.TurnCount >= 4
 	if conf < s.minConfidence && (isNonTrivial || req.Priority == "quality") {
 		best := highestTierModel(pool)
@@ -294,7 +272,7 @@ func (s *ProtocolHeuristicStrategy) Route(_ context.Context, req RouteReq, pool 
 		ModelID:      chosen.ID,
 		Tier:         chosen.Tier,
 		Confidence:   conf,
-		Reason:       strings.Join(reasons, ","),
+		Reason:       reasonTag,
 		AllowCascade: chosen.TierRank() < highestTierModel(pool).TierRank(),
 	}, nil
 }
@@ -557,30 +535,34 @@ func highestTierModel(pool []ModelConfig) ModelConfig {
 	return best
 }
 
+// pickBestForTier selects the cheapest model matching desiredTier (or lowest higher tier)
+// in a single zero-allocation O(n) pass.
 func pickBestForTier(pool []ModelConfig, desiredTier string) ModelConfig {
 	desiredRank := (ModelConfig{Tier: desiredTier}).TierRank()
-	var exact []ModelConfig
-	var higher []ModelConfig
+	hasExact := false
+	var bestExact ModelConfig
+	hasHigher := false
+	var bestHigher ModelConfig
+
 	for _, m := range pool {
 		r := m.TierRank()
 		if r == desiredRank {
-			exact = append(exact, m)
+			if !hasExact || m.InputCostPer1M < bestExact.InputCostPer1M {
+				bestExact = m
+				hasExact = true
+			}
 		} else if r > desiredRank {
-			higher = append(higher, m)
+			if !hasHigher || r < bestHigher.TierRank() || (r == bestHigher.TierRank() && m.InputCostPer1M < bestHigher.InputCostPer1M) {
+				bestHigher = m
+				hasHigher = true
+			}
 		}
 	}
-	if len(exact) > 0 {
-		return cheapestModel(exact)
+	if hasExact {
+		return bestExact
 	}
-	if len(higher) > 0 {
-		// Pick lowest tier above desired, then cheapest in that tier.
-		sort.Slice(higher, func(i, j int) bool {
-			if higher[i].TierRank() != higher[j].TierRank() {
-				return higher[i].TierRank() < higher[j].TierRank()
-			}
-			return higher[i].InputCostPer1M < higher[j].InputCostPer1M
-		})
-		return higher[0]
+	if hasHigher {
+		return bestHigher
 	}
 	return highestTierModel(pool)
 }
@@ -596,20 +578,20 @@ func nextHigherModel(pool []ModelConfig, currentID string) (ModelConfig, error) 
 	if cur == nil {
 		return ModelConfig{}, errors.New("current model not in pool")
 	}
-	var higher []ModelConfig
+	curRank := cur.TierRank()
+	found := false
+	var best ModelConfig
 	for _, m := range pool {
-		if m.ID != cur.ID && m.TierRank() > cur.TierRank() {
-			higher = append(higher, m)
+		r := m.TierRank()
+		if m.ID != cur.ID && r > curRank {
+			if !found || r < best.TierRank() || (r == best.TierRank() && m.InputCostPer1M < best.InputCostPer1M) {
+				best = m
+				found = true
+			}
 		}
 	}
-	if len(higher) == 0 {
+	if !found {
 		return ModelConfig{}, errors.New("no higher tier model in allowed pool")
 	}
-	sort.Slice(higher, func(i, j int) bool {
-		if higher[i].TierRank() != higher[j].TierRank() {
-			return higher[i].TierRank() < higher[j].TierRank()
-		}
-		return higher[i].InputCostPer1M < higher[j].InputCostPer1M
-	})
-	return higher[0], nil
+	return best, nil
 }

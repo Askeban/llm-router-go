@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -79,15 +80,16 @@ func (pc *ProviderClient) Dispatch(ctx context.Context, model ModelConfig, req C
 
 // DispatchStream forwards a streaming SSE request straight to the upstream and copies chunks live.
 func (pc *ProviderClient) DispatchStream(ctx context.Context, w http.ResponseWriter, model ModelConfig, req ChatRequest, inboundHdr http.Header, extraHdr http.Header, principal *Principal) (int, int, error) {
-	if model.Provider == ProviderAnthropic {
-		return http.StatusNotImplemented, 0, fmt.Errorf("streaming not yet supported for provider %s", model.Provider)
-	}
 	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(model.TimeoutSeconds)*time.Second)
 	defer cancel()
 
 	apiKey, err := ResolveSecret(model.APIKey)
 	if err != nil {
 		return 0, 0, fmt.Errorf("api key unavailable for model %q", model.ID)
+	}
+
+	if model.Provider == ProviderAnthropic {
+		return pc.dispatchAnthropicStream(reqCtx, w, model, req, apiKey, inboundHdr, extraHdr, principal)
 	}
 
 	outReq := req
@@ -193,7 +195,7 @@ func (pc *ProviderClient) dispatchOpenAICompat(ctx context.Context, model ModelC
 	return &parsed, resp.StatusCode, nil
 }
 
-func (pc *ProviderClient) dispatchAnthropic(ctx context.Context, model ModelConfig, req ChatRequest, apiKey string, inboundHdr http.Header, principal *Principal) (*ChatResponse, int, error) {
+func buildAnthropicPayload(model ModelConfig, req ChatRequest, stream bool) (map[string]any, error) {
 	var systemParts []string
 	var msgs []map[string]any
 	for _, m := range req.Messages {
@@ -215,7 +217,7 @@ func (pc *ProviderClient) dispatchAnthropic(ctx context.Context, model ModelConf
 		}
 		role := strings.ToLower(m.Role)
 		if role != "user" && role != "assistant" {
-			return nil, http.StatusBadRequest, fmt.Errorf("unsupported message role %q for anthropic", m.Role)
+			return nil, fmt.Errorf("unsupported message role %q for anthropic", m.Role)
 		}
 		msgs = append(msgs, map[string]any{
 			"role":    role,
@@ -231,23 +233,163 @@ func (pc *ProviderClient) dispatchAnthropic(ctx context.Context, model ModelConf
 		"max_tokens": maxToks,
 		"messages":   msgs,
 	}
+	if stream {
+		payload["stream"] = true
+	}
 	if len(systemParts) > 0 {
 		payload["system"] = strings.Join(systemParts, "\n")
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
+	return payload, nil
+}
 
+func anthropicMessagesURL(endpoint string) string {
+	ep := strings.TrimRight(endpoint, "/")
+	if !strings.HasSuffix(ep, "/v1/messages") {
+		ep += "/v1/messages"
+	}
+	return ep
+}
+
+func (pc *ProviderClient) dispatchAnthropicStream(ctx context.Context, w http.ResponseWriter, model ModelConfig, req ChatRequest, apiKey string, inboundHdr http.Header, extraHdr http.Header, principal *Principal) (int, int, error) {
+	payload, err := buildAnthropicPayload(model, req, true)
+	if err != nil {
+		return http.StatusBadRequest, 0, err
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, anthropicMessagesURL(model.Endpoint), bytes.NewReader(body))
+	if err != nil {
+		return 0, 0, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	if apiKey != "" {
+		httpReq.Header.Set("x-api-key", apiKey)
+	}
+	copyCorrelationHeaders(model, inboundHdr, httpReq.Header, principal)
+
+	resp, err := pc.httpClient.Do(httpReq)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, 0, fmt.Errorf("anthropic %s returned HTTP %d", model.ID, resp.StatusCode)
+	}
+
+	for k, vv := range extraHdr {
+		for _, v := range vv {
+			w.Header().Set(k, v)
+		}
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	bytesSent := 0
+	msgID := "chatcmpl-anthropic"
+	sentDone := false
+	nowUnix := time.Now().Unix()
+
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+
+		var ev struct {
+			Type    string `json:"type"`
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+
+		switch ev.Type {
+		case "message_start":
+			if ev.Message.ID != "" {
+				msgID = ev.Message.ID
+			}
+		case "content_block_delta":
+			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+				chunk, _ := json.Marshal(map[string]any{
+					"id":      msgID,
+					"object":  "chat.completion.chunk",
+					"created": nowUnix,
+					"model":   model.UpstreamModel,
+					"choices": []map[string]any{{
+						"index":         0,
+						"delta":         map[string]string{"content": ev.Delta.Text},
+						"finish_reason": nil,
+					}},
+				})
+				out := "data: " + string(chunk) + "\n\n"
+				n, writeErr := w.Write([]byte(out))
+				bytesSent += n
+				if writeErr != nil {
+					return http.StatusOK, bytesSent, writeErr
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+		case "message_stop":
+			n, writeErr := w.Write([]byte("data: [DONE]\n\n"))
+			bytesSent += n
+			sentDone = true
+			if canFlush {
+				flusher.Flush()
+			}
+			if writeErr != nil {
+				return http.StatusOK, bytesSent, writeErr
+			}
+		}
+	}
+
+	if !sentDone {
+		n, _ := w.Write([]byte("data: [DONE]\n\n"))
+		bytesSent += n
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+	return http.StatusOK, bytesSent, sc.Err()
+}
+
+func (pc *ProviderClient) dispatchAnthropic(ctx context.Context, model ModelConfig, req ChatRequest, apiKey string, inboundHdr http.Header, principal *Principal) (*ChatResponse, int, error) {
+	payload, err := buildAnthropicPayload(model, req, false)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, 0, err
 	}
-	endpoint := strings.TrimRight(model.Endpoint, "/")
-	if !strings.HasSuffix(endpoint, "/v1/messages") {
-		endpoint += "/v1/messages"
-	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, anthropicMessagesURL(model.Endpoint), bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}

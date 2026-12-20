@@ -18,7 +18,7 @@ jobs:
         run: go build -o ./llm-router ./cmd/llm-router
       - name: Validate example config
         run: ./llm-router --validate --config configs/router.example.yaml
-      - name: Run gateway tests with race detector
-        run: go test -race -count=1 -v ./internal/gateway/...
+      - name: Run full test suite with race detector
+        run: go test -race -count=1 -v ./...
       - name: Run routing latency benchmark
         run: go test -run=^$ -bench=BenchmarkRoute -benchmem ./internal/gateway

@@ -126,6 +126,14 @@ func TestGateway_ComplexityRoutingAndSavings(t *testing.T) {
 		t.Fatalf("expected frontier tier for complex coding+tools prompt, got code=%d tier=%q reason=%q", w2.Code, w2.Header().Get("X-Router-Tier"), w2.Header().Get("X-Router-Reason"))
 	}
 
+	// 3. Ex3 regression: terse expert Rust Raft prompt + 3 tools -> MUST route to frontier tier
+	r3 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"auto","tools":[{"type":"function"},{"type":"function"},{"type":"function"}],"messages":[{"role":"user","content":"Architect and debug a lock-free Raft consensus algorithm in Rust with formal invariants and benchmark optimization"}]}`))
+	w3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w3, r3)
+	if w3.Code != http.StatusOK || w3.Header().Get("X-Router-Tier") != TierFrontier {
+		t.Fatalf("Ex3 regression: expected frontier tier, got code=%d tier=%q model=%q reason=%q", w3.Code, w3.Header().Get("X-Router-Tier"), w3.Header().Get("X-Router-Model"), w3.Header().Get("X-Router-Reason"))
+	}
+
 	// Verify savings report
 	rw := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rw, httptest.NewRequest(http.MethodGet, "/internal/savings/report", nil))
@@ -133,8 +141,8 @@ func TestGateway_ComplexityRoutingAndSavings(t *testing.T) {
 	if err := json.Unmarshal(rw.Body.Bytes(), &rep); err != nil {
 		t.Fatalf("decode report: %v", err)
 	}
-	if rep.TotalRequests != 2 || rep.EstimatedSavingsUSD <= 0 {
-		t.Fatalf("expected positive savings across 2 requests, got: %+v", rep)
+	if rep.TotalRequests != 3 || rep.EstimatedSavingsUSD <= 0 {
+		t.Fatalf("expected positive savings across 3 requests, got: %+v", rep)
 	}
 }
 
@@ -388,6 +396,31 @@ func TestGateway_CascadeFailoverAnthropicSSEAndBudgets(t *testing.T) {
 		srv.Handler().ServeHTTP(w, r)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "data: [DONE]") {
 			t.Fatalf("expected SSE pass-through, got %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("Anthropic SSE streaming translation", func(t *testing.T) {
+		anthSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sse_1\"}}\n\n"))
+			_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}\n\n"))
+			_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude!\"}}\n\n"))
+			_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+		}))
+		defer anthSSE.Close()
+
+		cfg := &Config{
+			Models: []ModelConfig{
+				{ID: "claude-stream", Provider: ProviderAnthropic, Endpoint: anthSSE.URL, UpstreamModel: "claude-sonnet-4", Tier: TierBalanced, RobustnessTier: 2},
+			},
+		}
+		srv, _ := NewServer(cfg)
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"claude-stream","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != http.StatusOK || !strings.Contains(body, `"object":"chat.completion.chunk"`) || !strings.Contains(body, `"content":"Hello "`) || !strings.Contains(body, `"content":"Claude!"`) || !strings.Contains(body, "data: [DONE]") {
+			t.Fatalf("unexpected Anthropic translated SSE: code=%d body=%s", w.Code, body)
 		}
 	})
 
