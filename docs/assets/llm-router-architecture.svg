@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="340" rx="14" fill="url(#bg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="40" fill="#f8fafc" font-size="18" font-weight="700">LLM Router — Cost-, Cache- &amp; Taint-Aware LLM Gateway</text>
+  <text x="32" y="60" fill="#94a3b8" font-size="12">Single static Go binary (2 direct deps)  •  713ns zero-regex scorer  •  KV-cache break-even  •  X-Taint-State VPC pinning</text>
+
+  <!-- Metric Pills -->
+  <rect x="645" y="24" width="96" height="28" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="693" y="42" fill="#6ee7b7" font-size="11" font-weight="700" text-anchor="middle">15,075 RPS</text>
+
+  <rect x="749" y="24" width="88" height="28" rx="6" fill="#0c4a6e" stroke="#0ea5e9" stroke-width="1"/>
+  <text x="793" y="42" fill="#7dd3fc" font-size="11" font-weight="700" text-anchor="middle">37.5% Saved</text>
+
+  <rect x="845" y="24" width="86" height="28" rx="6" fill="#1e1b4b" stroke="#6366f1" stroke-width="1"/>
+  <text x="888" y="42" fill="#a5b4fc" font-size="11" font-weight="700" text-anchor="middle">713 ns/op</text>
+
+  <!-- Left: Agents -->
+  <rect x="32" y="102" width="180" height="156" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="122" y="128" fill="#38bdf8" font-size="12" font-weight="700" text-anchor="middle">APPS &amp; AI AGENTS</text>
+  <text x="122" y="154" fill="#e2e8f0" font-size="11" text-anchor="middle">OpenAI / Anthropic SDK</text>
+  <text x="122" y="174" fill="#e2e8f0" font-size="11" text-anchor="middle">model: "auto"</text>
+  <text x="122" y="194" fill="#6ee7b7" font-size="11" font-weight="600" text-anchor="middle">Taintwall (X-Taint-State)</text>
+  <rect x="46" y="214" width="152" height="28" rx="6" fill="#1e293b"/>
+  <text x="122" y="232" fill="#94a3b8" font-size="10" text-anchor="middle">gw_tok • X-Session-ID</text>
+
+  <!-- Arrow Agent -> Router -->
+  <line x1="212" y1="180" x2="256" y2="180" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Center: LLM Router Pipeline -->
+  <rect x="262" y="88" width="410" height="186" rx="12" fill="#0f172a" stroke="url(#accent)" stroke-width="2"/>
+  <text x="467" y="114" fill="#f8fafc" font-size="13" font-weight="700" text-anchor="middle">LLM ROUTER ENGINE (1.05ms p50)</text>
+
+  <rect x="278" y="128" width="182" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="290" y="146" fill="#f59e0b" font-size="11" font-weight="700">1. Taint &amp; Auth Floor</text>
+  <text x="290" y="160" fill="#cbd5e1" font-size="10">gw_tok + Sensitive→VPC pin</text>
+
+  <rect x="474" y="128" width="182" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="486" y="146" fill="#10b981" font-size="11" font-weight="700">2. Exact Cache + Budgets</text>
+  <text x="486" y="160" fill="#cbd5e1" font-size="10">0.15ms clean hit • USD caps</text>
+
+  <rect x="278" y="176" width="182" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="290" y="194" fill="#38bdf8" font-size="11" font-weight="700">3. 713ns Scorer / CEL</text>
+  <text x="290" y="208" fill="#cbd5e1" font-size="10">Zero-regex + webhook plugin</text>
+
+  <rect x="474" y="176" width="182" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="486" y="194" fill="#38bdf8" font-size="11" font-weight="700">4. KV-Cache Break-Even</text>
+  <text x="486" y="208" fill="#cbd5e1" font-size="10">Preserves warm prompt cache</text>
+
+  <rect x="278" y="224" width="378" height="38" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="467" y="241" fill="#a5b4fc" font-size="11" font-weight="700" text-anchor="middle">5. Zero-Buffer SSE Passthrough &amp; Pool-Restricted Failover</text>
+  <text x="467" y="254" fill="#cbd5e1" font-size="10" text-anchor="middle">OpenAI • Anthropic (/v1/messages) • Gemini • vLLM / Ollama</text>
+
+  <!-- Arrows Router -> Models -->
+  <line x1="672" y1="128" x2="736" y2="122" stroke="#10b981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="672" y1="180" x2="736" y2="180" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="672" y1="232" x2="736" y2="238" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrowAmber)"/>
+
+  <!-- Right: Model Tiers -->
+  <rect x="742" y="98" width="186" height="48" rx="8" fill="#0f172a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="835" y="119" fill="#6ee7b7" font-size="11" font-weight="700" text-anchor="middle">Cheap / Fast Tier</text>
+  <text x="835" y="135" fill="#94a3b8" font-size="10" text-anchor="middle">Clean simple turns (-37.5%)</text>
+
+  <rect x="742" y="156" width="186" height="48" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="835" y="177" fill="#7dd3fc" font-size="11" font-weight="700" text-anchor="middle">Frontier Tier</text>
+  <text x="835" y="193" fill="#94a3b8" font-size="10" text-anchor="middle">Complex / Tainted floor</text>
+
+  <rect x="742" y="214" width="186" height="48" rx="8" fill="#0f172a" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="835" y="235" fill="#fcd34d" font-size="11" font-weight="700" text-anchor="middle">Sovereign VPC / Ollama</text>
+  <text x="835" y="251" fill="#94a3b8" font-size="10" text-anchor="middle">Hard-pinned on Sensitive</text>
+
+  <!-- Footer Wire Contract Strip -->
+  <rect x="32" y="294" width="896" height="28" rx="6" fill="#0f172a" stroke="#1e293b"/>
+  <text x="480" y="312" fill="#94a3b8" font-size="11" text-anchor="middle">Shared Wire Contract with Taintwall &amp; Veilgate:  <tspan fill="#38bdf8" font-weight="600">gw_tok.&lt;jwt&gt;</tspan>  •  <tspan fill="#f59e0b" font-weight="600">X-Taint-State</tspan>  •  <tspan fill="#38bdf8" font-weight="600">X-Session-ID</tspan>  •  <tspan fill="#10b981" font-weight="600">traceparent</tspan></text>
+</svg>
