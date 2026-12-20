@@ -17,7 +17,7 @@ TESTING_RESULTS.md
 README_ENHANCED_SYSTEM.md
 
 # Go build artifacts
-router
+/router
 *.exe
 
 # Python cache
@@ -64,9 +64,6 @@ python/
 
 # Exclude cloud proxy
 cloud_sql_proxy
-
-# Exclude old cmd binaries with broken dependencies
-cmd/
 
 # Exclude deploy configs
 deploy/
