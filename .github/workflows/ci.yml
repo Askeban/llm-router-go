@@ -14,6 +14,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
       - name: Build llm-router
         run: go build -o ./llm-router ./cmd/llm-router
       - name: Validate example config
