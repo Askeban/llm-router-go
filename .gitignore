@@ -5,6 +5,8 @@
 *.so
 *.dylib
 server
+/router
+/llm-router
 llm-router-api
 llm-router-website
 
@@ -50,8 +52,7 @@ temp/
 # Cloud Build
 .gcloudignore
 
-# Go downloads
-go.sum
+# Keep go.sum tracked for reproducible builds
 
 # Database
 *.db
@@ -65,6 +66,7 @@ __pycache__/
 venv/
 ENV/
 env/
+python/classifier_service/all-MiniLM-L6-v2/
 
 # Docker
 .dockerignore

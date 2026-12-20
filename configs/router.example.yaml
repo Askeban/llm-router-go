@@ -1,0 +1,97 @@
+# llm-router-go v1 — Cost + Cache-Aware + Taint-Pinned LLM Router
+listen: ":8090"
+mode: enforce # enforce | shadow_savings
+max_body_bytes: 10485760
+
+auth:
+  # Set true in production when chained behind Taintwall so callers cannot spoof X-Taint-State.
+  require_gwtok_for_taint: false
+  issuer: "taintwall"
+  audience: "llm-router"
+  ed25519_public_keys: {}
+
+routing:
+  # Pluggable strategy: "protocol_heuristic" | "cel" | "webhook"
+  strategy: "protocol_heuristic"
+  default_priority: "balanced" # cost | balanced | quality
+  min_confidence: 0.55
+  # Cache-Lock break-even margin (USD) to keep warm prompt caches pinned
+  cache_margin_usd: 0.0005
+  cache_ttl_seconds: 300
+  cache_max_sessions: 4096
+  # In standalone mode (no gw_tok), enforce minimum robustness tier when role:tool turns exist
+  standalone_tool_floor: 2
+  # Optional deterministic non-streaming tool-call JSON escalation cascade
+  enable_cascade: true
+  max_cascades_per_session: 2
+  # Example CEL rules (used when strategy == "cel")
+  cel_rules:
+    - id: "long-context-balanced"
+      when: "req.token_estimate >= 6000 && !taint.tainted"
+      target_tier: "balanced"
+    - id: "tainted-frontier"
+      when: "taint.tainted"
+      target_tier: "frontier"
+
+budgets:
+  default_max_usd: 25.0
+  default_max_tokens: 0
+  agent_limits: {}
+
+exact_cache:
+  enabled: true
+  max_entries: 1024
+  ttl_seconds: 300
+
+models:
+  - id: "gpt-4o-mini"
+    provider: "openai"
+    endpoint: "https://api.openai.com"
+    upstream_model: "gpt-4o-mini"
+    api_key: "env://OPENAI_API_KEY"
+    tier: "cheap"
+    robustness_tier: 1
+    zdr: false
+    vpc: false
+    input_cost_per_1m: 0.15
+    cached_input_cost_per_1m: 0.075
+    output_cost_per_1m: 0.60
+
+  - id: "gemini-2.5-flash"
+    provider: "gemini"
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai"
+    upstream_model: "gemini-2.5-flash"
+    api_key: "env://GEMINI_API_KEY"
+    tier: "balanced"
+    robustness_tier: 2
+    zdr: false
+    vpc: false
+    input_cost_per_1m: 0.30
+    cached_input_cost_per_1m: 0.075
+    output_cost_per_1m: 2.50
+
+  - id: "claude-sonnet-4"
+    provider: "anthropic"
+    endpoint: "https://api.anthropic.com"
+    upstream_model: "claude-sonnet-4-20250514"
+    api_key: "env://ANTHROPIC_API_KEY"
+    tier: "frontier"
+    robustness_tier: 3
+    zdr: false
+    vpc: false
+    input_cost_per_1m: 3.00
+    cached_input_cost_per_1m: 0.30
+    output_cost_per_1m: 15.00
+
+  - id: "vpc-llama-3.3-70b"
+    provider: "openai-compat"
+    endpoint: "http://vllm.internal.svc:8000"
+    upstream_model: "meta-llama/Llama-3.3-70B-Instruct"
+    api_key: "env://VPC_VLLM_KEY"
+    tier: "balanced"
+    robustness_tier: 3
+    zdr: true
+    vpc: true
+    input_cost_per_1m: 0.40
+    cached_input_cost_per_1m: 0.10
+    output_cost_per_1m: 0.40
